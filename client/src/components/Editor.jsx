@@ -105,6 +105,7 @@ function Editor({
   });
 
   const editorRef = useRef(null);
+  const monacoRef = useRef(null);
   const settingsRef = useRef(null);
   const autoTypeMenuRef = useRef(null);
   const autoTypeTimerRef = useRef(null);
@@ -114,12 +115,14 @@ function Editor({
   const autoTypeEnabledRef = useRef(isAutoTypeEnabled);
   const autoTypeDelayRef = useRef(autoTypeDelayMs);
   const autoTypeModeRef = useRef(autoTypeMode);
+  const showAutoTypeBarRef = useRef(showAutoTypeBar);
   const onChangeRef = useRef(onChange);
 
   useEffect(() => {
     autoTypeEnabledRef.current = isAutoTypeEnabled;
     autoTypeDelayRef.current = autoTypeDelayMs;
     autoTypeModeRef.current = autoTypeMode;
+    showAutoTypeBarRef.current = showAutoTypeBar;
     try {
       localStorage.setItem(
         AUTO_TYPE_STORAGE_KEY,
@@ -163,54 +166,93 @@ function Editor({
     const clamped = Math.max(0, Math.min(offset, model.getValueLength()));
     const pos = model.getPositionAt(clamped);
     editor.setPosition(pos);
-    editor.revealPositionInCenterIfOutsideViewport(pos);
+    editor.revealPositionIfOutsideViewport(pos);
   };
 
-  const applyEditorValue = (nextCode) => {
+  const replaceModelRange = (startOffset, endOffset, text) => {
     isApplyingAutoTypeRef.current = true;
     try {
       const editor = editorRef.current;
       const model = editor?.getModel?.();
-      if (model && model.getValue() !== nextCode) {
-        const fullRange = model.getFullModelRange();
-        editor.pushUndoStop();
-        model.pushEditOperations(
-          [],
-          [{ range: fullRange, text: nextCode }],
-          () => null
-        );
-        editor.pushUndoStop();
-      }
-      onChangeRef.current(nextCode);
+      const monaco = monacoRef.current;
+      if (!editor || !model) return;
+
+      const safeStart = Math.max(0, Math.min(startOffset, model.getValueLength()));
+      const safeEnd = Math.max(safeStart, Math.min(endOffset, model.getValueLength()));
+      const startPos = model.getPositionAt(safeStart);
+      const endPos = model.getPositionAt(safeEnd);
+      const range = monaco
+        ? new monaco.Range(
+            startPos.lineNumber,
+            startPos.column,
+            endPos.lineNumber,
+            endPos.column
+          )
+        : {
+            startLineNumber: startPos.lineNumber,
+            startColumn: startPos.column,
+            endLineNumber: endPos.lineNumber,
+            endColumn: endPos.column,
+          };
+
+      const prevLength = model.getValueLength();
+      model.applyEdits([{ range, text, forceMoveMarkers: true }]);
+      const lengthDelta = model.getValueLength() - prevLength;
+
+      const nextCursorOffset = Math.max(0, Math.min(safeEnd + lengthDelta, model.getValueLength()));
+      const nextPos = model.getPositionAt(nextCursorOffset);
+      editor.setPosition(nextPos);
+      editor.revealPositionIfOutsideViewport(nextPos);
+
+      onChangeRef.current(model.getValue());
+      return nextCursorOffset;
     } finally {
       isApplyingAutoTypeRef.current = false;
     }
   };
 
-  const scheduleAutoTypeTick = () => {
+  const computeHumanDelay = (baseDelayMs, chunk) => {
+    if (baseDelayMs <= 0) return 0;
+    // Slight natural variance (+/- 18%) and a tiny pause after newlines for human cadence
+    const jitter = 0.82 + Math.random() * 0.36;
+    let delay = Math.round(baseDelayMs * jitter);
+    if (chunk === "\n") {
+      delay += Math.round(Math.min(baseDelayMs * 1.1, 140));
+    } else if (chunk === " " || chunk === ";" || chunk === ",") {
+      delay += Math.round(Math.min(baseDelayMs * 0.35, 45));
+    }
+    return Math.max(8, delay);
+  };
+
+  const scheduleAutoTypeTick = (customDelayMs = null) => {
     clearAutoTypeTimer();
     const job = autoTypeJobRef.current;
     if (!job || job.paused) return;
 
-    const delay = Math.max(0, Math.min(Number(autoTypeDelayRef.current) || 0, 2000));
+    const baseDelay = Math.max(0, Math.min(Number(autoTypeDelayRef.current) || 0, 2000));
+    const waitMs = customDelayMs !== null ? customDelayMs : baseDelay;
+
     autoTypeTimerRef.current = setTimeout(() => {
       const currentJob = autoTypeJobRef.current;
       if (!currentJob || currentJob.paused) return;
 
+      const prevIndex = currentJob.index;
       const nextIndex = getNextAutoTypeIndex(
         currentJob.text,
-        currentJob.index,
+        prevIndex,
         autoTypeModeRef.current
       );
+      const chunk = currentJob.text.slice(prevIndex, nextIndex);
       currentJob.index = nextIndex;
 
-      const nextFullCode =
-        currentJob.prefix + currentJob.text.slice(0, nextIndex) + currentJob.suffix;
-      applyEditorValue(nextFullCode);
-
-      requestAnimationFrame(() => {
-        placeCursorAtOffset(currentJob.prefix.length + nextIndex);
-      });
+      // Insert ONLY the newly typed character/word at the exact cursor offset (no full-file re-render/blink)
+      const insertOffset = currentJob.cursorOffset;
+      const updatedOffset = replaceModelRange(insertOffset, insertOffset, chunk);
+      if (typeof updatedOffset === "number") {
+        currentJob.cursorOffset = updatedOffset;
+      } else {
+        currentJob.cursorOffset += chunk.length;
+      }
 
       if (nextIndex >= currentJob.text.length) {
         autoTypeTimerRef.current = null;
@@ -220,18 +262,21 @@ function Editor({
         return;
       }
 
-      setAutoTypeStatus({
-        active: true,
-        paused: false,
-        typedChars: nextIndex,
-        totalChars: currentJob.text.length,
-      });
+      if (showAutoTypeBarRef.current || nextIndex === 1) {
+        setAutoTypeStatus({
+          active: true,
+          paused: false,
+          typedChars: nextIndex,
+          totalChars: currentJob.text.length,
+        });
+      }
 
-      scheduleAutoTypeTick();
-    }, delay);
+      const nextBaseDelay = Math.max(0, Math.min(Number(autoTypeDelayRef.current) || 0, 2000));
+      scheduleAutoTypeTick(computeHumanDelay(nextBaseDelay, chunk));
+    }, waitMs);
   };
 
-  const startAutoTypeFromSnapshot = ({ prefix, suffix, rawText }) => {
+  const startAutoTypeFromRange = ({ startOffset, endOffset, rawText }) => {
     const normalizedText = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     if (!normalizedText) return;
 
@@ -240,27 +285,27 @@ function Editor({
 
     const currentDelay = Math.max(0, Math.min(Number(autoTypeDelayRef.current) || 0, 2000));
     if (currentDelay === 0) {
-      applyEditorValue(prefix + normalizedText + suffix);
-      requestAnimationFrame(() => {
-        placeCursorAtOffset(prefix.length + normalizedText.length);
-      });
+      replaceModelRange(startOffset, endOffset, normalizedText);
       toast.success("Pasted instantaneously (0ms delay)");
       return;
     }
 
     autoTypeJobRef.current = {
-      prefix,
-      suffix,
+      cursorOffset: startOffset,
       text: normalizedText,
       index: 0,
       paused: false,
     };
 
-    // Immediately show buffer without the pasted block so typing visibly starts from 0 chars
-    applyEditorValue(prefix + suffix);
-    requestAnimationFrame(() => {
-      placeCursorAtOffset(prefix.length);
-    });
+    // Only delete the selected/pasted range if non-empty (never touch the rest of the file)
+    if (endOffset > startOffset) {
+      const updatedOffset = replaceModelRange(startOffset, endOffset, "");
+      if (typeof updatedOffset === "number") {
+        autoTypeJobRef.current.cursorOffset = updatedOffset;
+      }
+    } else {
+      placeCursorAtOffset(startOffset);
+    }
 
     setAutoTypeStatus({
       active: true,
@@ -277,7 +322,7 @@ function Editor({
       );
     }
 
-    scheduleAutoTypeTick();
+    scheduleAutoTypeTick(currentDelay);
   };
 
   const startAutoType = (rawText) => {
@@ -285,14 +330,13 @@ function Editor({
     const model = editor?.getModel?.();
     if (!editor || !model) return;
 
-    const fullValue = model.getValue();
     const selection = editor.getSelection();
     const startOffset = selection
       ? model.getOffsetAt({
           lineNumber: selection.startLineNumber,
           column: selection.startColumn,
         })
-      : fullValue.length;
+      : model.getValueLength();
     const endOffset = selection
       ? model.getOffsetAt({
           lineNumber: selection.endLineNumber,
@@ -300,9 +344,7 @@ function Editor({
         })
       : startOffset;
 
-    const prefix = fullValue.slice(0, startOffset);
-    const suffix = fullValue.slice(endOffset);
-    startAutoTypeFromSnapshot({ prefix, suffix, rawText });
+    startAutoTypeFromRange({ startOffset, endOffset, rawText });
   };
 
   const handleTogglePauseAutoType = () => {
@@ -321,12 +363,13 @@ function Editor({
     const job = autoTypeJobRef.current;
     if (!job) return;
     clearAutoTypeTimer();
-    const completed = job.prefix + job.text + job.suffix;
-    const targetOffset = job.prefix.length + job.text.length;
+    const remainingText = job.text.slice(job.index);
+    const insertOffset = job.cursorOffset;
     autoTypeJobRef.current = null;
-    applyEditorValue(completed);
+    if (remainingText) {
+      replaceModelRange(insertOffset, insertOffset, remainingText);
+    }
     setAutoTypeStatus({ active: false, paused: false, typedChars: 0, totalChars: 0 });
-    requestAnimationFrame(() => placeCursorAtOffset(targetOffset));
     toast.success("Auto-typing finished!");
   };
 
@@ -402,11 +445,8 @@ function Editor({
         lineNumber: e.range.endLineNumber,
         column: e.range.endColumn,
       });
-      const fullValue = model.getValue();
-      const prefix = fullValue.slice(0, startOffset);
-      const suffix = fullValue.slice(endOffset);
 
-      startAutoTypeFromSnapshot({ prefix, suffix, rawText: pastedText });
+      startAutoTypeFromRange({ startOffset, endOffset, rawText: pastedText });
     });
 
     return () => {
@@ -417,6 +457,7 @@ function Editor({
 
   const handleEditorDidMount = (editor, monaco) => {
     editorRef.current = editor;
+    monacoRef.current = monaco;
     setIsEditorReady(true);
 
     monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
