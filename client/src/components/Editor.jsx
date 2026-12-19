@@ -17,7 +17,41 @@ import {
   Terminal,
   Eye,
   FileCode,
+  Keyboard,
+  Pause,
+  FastForward,
+  Square,
 } from "lucide-react";
+
+const AUTO_TYPE_STORAGE_KEY = "codetmc_auto_type_prefs";
+const AUTO_TYPE_PRESETS = [10, 25, 40, 80, 150];
+
+const loadAutoTypePrefs = () => {
+  try {
+    const raw = localStorage.getItem(AUTO_TYPE_STORAGE_KEY);
+    if (!raw) return { enabled: false, delayMs: 40, mode: "character" };
+    const parsed = JSON.parse(raw);
+    const delayMs = Number(parsed?.delayMs);
+    return {
+      enabled: Boolean(parsed?.enabled),
+      delayMs: Number.isFinite(delayMs) ? Math.min(Math.max(delayMs, 0), 2000) : 40,
+      mode: parsed?.mode === "word" ? "word" : "character",
+    };
+  } catch {
+    return { enabled: false, delayMs: 40, mode: "character" };
+  }
+};
+
+const getNextAutoTypeIndex = (text, currentIndex, mode) => {
+  if (currentIndex >= text.length) return text.length;
+  if (mode === "word") {
+    const slice = text.slice(currentIndex);
+    const match = slice.match(/^(\s+|[^\s]+)/);
+    return match ? currentIndex + match[0].length : currentIndex + 1;
+  }
+  const codePoint = text.codePointAt(currentIndex);
+  return currentIndex + (codePoint > 0xffff ? 2 : 1);
+};
 
 const MONACO_THEMES = [
   { id: "vs-dark", name: "VS Dark" },
@@ -52,21 +86,269 @@ function Editor({
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
+  // Auto-Type on paste states
+  const initialAutoType = loadAutoTypePrefs();
+  const [isAutoTypeEnabled, setIsAutoTypeEnabled] = useState(initialAutoType.enabled);
+  const [autoTypeDelayMs, setAutoTypeDelayMs] = useState(initialAutoType.delayMs);
+  const [autoTypeMode, setAutoTypeMode] = useState(initialAutoType.mode);
+  const [isAutoTypeMenuOpen, setIsAutoTypeMenuOpen] = useState(false);
+  const [isEditorReady, setIsEditorReady] = useState(false);
+  const [autoTypeStatus, setAutoTypeStatus] = useState({
+    active: false,
+    paused: false,
+    typedChars: 0,
+    totalChars: 0,
+  });
+
   const editorRef = useRef(null);
   const settingsRef = useRef(null);
+  const autoTypeMenuRef = useRef(null);
+  const autoTypeTimerRef = useRef(null);
+  const autoTypeJobRef = useRef(null);
+  const autoTypeEnabledRef = useRef(isAutoTypeEnabled);
+  const autoTypeDelayRef = useRef(autoTypeDelayMs);
+  const autoTypeModeRef = useRef(autoTypeMode);
+  const onChangeRef = useRef(onChange);
+
+  useEffect(() => {
+    autoTypeEnabledRef.current = isAutoTypeEnabled;
+    autoTypeDelayRef.current = autoTypeDelayMs;
+    autoTypeModeRef.current = autoTypeMode;
+    try {
+      localStorage.setItem(
+        AUTO_TYPE_STORAGE_KEY,
+        JSON.stringify({
+          enabled: isAutoTypeEnabled,
+          delayMs: autoTypeDelayMs,
+          mode: autoTypeMode,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [isAutoTypeEnabled, autoTypeDelayMs, autoTypeMode]);
+
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  const clearAutoTypeTimer = () => {
+    if (autoTypeTimerRef.current) {
+      clearTimeout(autoTypeTimerRef.current);
+      autoTypeTimerRef.current = null;
+    }
+  };
+
+  const stopAutoType = ({ silent = false } = {}) => {
+    clearAutoTypeTimer();
+    const hadActive = Boolean(autoTypeJobRef.current);
+    autoTypeJobRef.current = null;
+    setAutoTypeStatus({ active: false, paused: false, typedChars: 0, totalChars: 0 });
+    if (hadActive && !silent) {
+      toast("Auto-typing stopped");
+    }
+  };
+
+  const placeCursorAtOffset = (offset) => {
+    const editor = editorRef.current;
+    const model = editor?.getModel?.();
+    if (!editor || !model) return;
+    const clamped = Math.max(0, Math.min(offset, model.getValueLength()));
+    const pos = model.getPositionAt(clamped);
+    editor.setPosition(pos);
+    editor.revealPositionInCenterIfOutsideViewport(pos);
+  };
+
+  const scheduleAutoTypeTick = () => {
+    clearAutoTypeTimer();
+    const job = autoTypeJobRef.current;
+    if (!job || job.paused) return;
+
+    const delay = Math.max(0, Math.min(Number(autoTypeDelayRef.current) || 0, 2000));
+    autoTypeTimerRef.current = setTimeout(() => {
+      const currentJob = autoTypeJobRef.current;
+      if (!currentJob || currentJob.paused) return;
+
+      const nextIndex = getNextAutoTypeIndex(
+        currentJob.text,
+        currentJob.index,
+        autoTypeModeRef.current
+      );
+      currentJob.index = nextIndex;
+
+      const nextFullCode =
+        currentJob.prefix + currentJob.text.slice(0, nextIndex) + currentJob.suffix;
+      onChangeRef.current(nextFullCode);
+
+      requestAnimationFrame(() => {
+        placeCursorAtOffset(currentJob.prefix.length + nextIndex);
+      });
+
+      if (nextIndex >= currentJob.text.length) {
+        autoTypeTimerRef.current = null;
+        autoTypeJobRef.current = null;
+        setAutoTypeStatus({ active: false, paused: false, typedChars: 0, totalChars: 0 });
+        toast.success("Auto-typing complete!");
+        return;
+      }
+
+      setAutoTypeStatus({
+        active: true,
+        paused: false,
+        typedChars: nextIndex,
+        totalChars: currentJob.text.length,
+      });
+
+      scheduleAutoTypeTick();
+    }, delay);
+  };
+
+  const startAutoType = (rawText) => {
+    const editor = editorRef.current;
+    const model = editor?.getModel?.();
+    if (!editor || !model) return;
+
+    const normalizedText = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (!normalizedText) return;
+
+    clearAutoTypeTimer();
+
+    const fullValue = model.getValue();
+    const selection = editor.getSelection();
+    const startOffset = selection
+      ? model.getOffsetAt({
+          lineNumber: selection.startLineNumber,
+          column: selection.startColumn,
+        })
+      : fullValue.length;
+    const endOffset = selection
+      ? model.getOffsetAt({
+          lineNumber: selection.endLineNumber,
+          column: selection.endColumn,
+        })
+      : startOffset;
+
+    const prefix = fullValue.slice(0, startOffset);
+    const suffix = fullValue.slice(endOffset);
+
+    // If delay is 0, insert immediately
+    if ((Number(autoTypeDelayRef.current) || 0) === 0) {
+      onChangeRef.current(prefix + normalizedText + suffix);
+      requestAnimationFrame(() => {
+        placeCursorAtOffset(prefix.length + normalizedText.length);
+      });
+      toast.success("Pasted instantaneously (0ms delay)");
+      return;
+    }
+
+    autoTypeJobRef.current = {
+      prefix,
+      suffix,
+      text: normalizedText,
+      index: 0,
+      paused: false,
+    };
+
+    // If replacing a selection, clear selection immediately before typing starts
+    if (endOffset > startOffset) {
+      onChangeRef.current(prefix + suffix);
+    }
+
+    setAutoTypeStatus({
+      active: true,
+      paused: false,
+      typedChars: 0,
+      totalChars: normalizedText.length,
+    });
+
+    scheduleAutoTypeTick();
+  };
+
+  const handleTogglePauseAutoType = () => {
+    const job = autoTypeJobRef.current;
+    if (!job) return;
+    job.paused = !job.paused;
+    setAutoTypeStatus((prev) => ({ ...prev, paused: job.paused }));
+    if (job.paused) {
+      clearAutoTypeTimer();
+    } else {
+      scheduleAutoTypeTick();
+    }
+  };
+
+  const handleFinishAutoTypeNow = () => {
+    const job = autoTypeJobRef.current;
+    if (!job) return;
+    clearAutoTypeTimer();
+    const completed = job.prefix + job.text + job.suffix;
+    const targetOffset = job.prefix.length + job.text.length;
+    autoTypeJobRef.current = null;
+    onChangeRef.current(completed);
+    setAutoTypeStatus({ active: false, paused: false, typedChars: 0, totalChars: 0 });
+    requestAnimationFrame(() => placeCursorAtOffset(targetOffset));
+    toast.success("Auto-typing finished!");
+  };
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (settingsRef.current && !settingsRef.current.contains(e.target)) {
         setIsSettingsOpen(false);
       }
+      if (autoTypeMenuRef.current && !autoTypeMenuRef.current.contains(e.target)) {
+        setIsAutoTypeMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      clearAutoTypeTimer();
+      autoTypeJobRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (autoTypeJobRef.current) {
+      stopAutoType({ silent: true });
+    }
+  }, [activeFileName, roomId]);
+
+  useEffect(() => {
+    if (!isEditorReady || !editorRef.current) return undefined;
+    const domNode = editorRef.current.getDomNode();
+    if (!domNode) return undefined;
+
+    const handleEditorPaste = (e) => {
+      if (!autoTypeEnabledRef.current) return;
+      const pastedText = e.clipboardData?.getData("text/plain") || "";
+      if (!pastedText) return;
+
+      // Prevent Monaco's instant paste and stream the pasted code using the configured delay
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (autoTypeJobRef.current) {
+        toast("Restarted auto-typing new pasted code");
+      } else {
+        toast.success(
+          `Auto-typing ${pastedText.length} chars (${autoTypeDelayRef.current}ms/${autoTypeModeRef.current === "word" ? "word" : "char"})`
+        );
+      }
+
+      startAutoType(pastedText);
+    };
+
+    domNode.addEventListener("paste", handleEditorPaste, true);
+    return () => {
+      domNode.removeEventListener("paste", handleEditorPaste, true);
+    };
+  }, [isEditorReady]);
+
   const handleEditorDidMount = (editor, monaco) => {
     editorRef.current = editor;
+    setIsEditorReady(true);
 
     monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
       noSemanticValidation: false,
@@ -268,6 +550,120 @@ function Editor({
             <Save size={13} /> Save
           </button>
 
+          {/* Auto-Type on Paste Toggle & Config */}
+          <div className="relative" ref={autoTypeMenuRef}>
+            <button
+              onClick={() => setIsAutoTypeMenuOpen((prev) => !prev)}
+              className={`px-2.5 py-1 rounded-xl border text-xs font-medium transition-colors duration-150 flex items-center gap-1.5 ${
+                isAutoTypeEnabled
+                  ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/30"
+                  : "bg-white/[0.08] border-white/10 text-slate-200 hover:bg-white/[0.14]"
+              }`}
+              title="Auto-Type on Paste Settings"
+            >
+              <Keyboard size={13} />
+              <span>Auto-Type</span>
+              {isAutoTypeEnabled && (
+                <span className="font-mono text-[10px] opacity-90">{autoTypeDelayMs}ms</span>
+              )}
+            </button>
+
+            <AnimatePresence>
+              {isAutoTypeMenuOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                  className="absolute right-0 mt-2 w-64 rounded-2xl border border-white/10 bg-slate-900/95 p-3.5 backdrop-blur-2xl shadow-glass z-50 text-xs space-y-3"
+                >
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <div>
+                      <p className="font-bold text-white">Auto-Type on Paste</p>
+                      <p className="text-[10px] text-slate-400">
+                        Paste code in editor to type it live
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => {
+                        const next = !isAutoTypeEnabled;
+                        setIsAutoTypeEnabled(next);
+                        if (!next && autoTypeJobRef.current) {
+                          stopAutoType({ silent: true });
+                        }
+                        toast.success(next ? `Auto-Type enabled (${autoTypeDelayMs}ms)` : "Auto-Type disabled");
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border font-bold text-[11px] transition ${
+                        isAutoTypeEnabled
+                          ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                          : "bg-white/5 text-slate-400 border-white/10"
+                      }`}
+                    >
+                      {isAutoTypeEnabled ? "ON" : "OFF"}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-300">Delay (ms):</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={2000}
+                        step={5}
+                        value={autoTypeDelayMs}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setAutoTypeDelayMs(
+                            Number.isFinite(val) ? Math.min(Math.max(val, 0), 2000) : 0
+                          );
+                        }}
+                        className="w-20 rounded-lg border border-white/10 bg-black/60 px-2 py-1 text-right font-mono text-white outline-none focus:border-[#007AFF]"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {AUTO_TYPE_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          onClick={() => setAutoTypeDelayMs(preset)}
+                          className={`px-2 py-0.5 rounded-md border font-mono text-[10px] transition ${
+                            autoTypeDelayMs === preset
+                              ? "bg-[#007AFF]/25 text-sky-300 border-[#007AFF]/50"
+                              : "bg-white/5 text-slate-400 border-white/10 hover:text-white"
+                          }`}
+                        >
+                          {preset}ms
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">Mode:</span>
+                    <div className="flex gap-1">
+                      {["character", "word"].map((mode) => (
+                        <button
+                          key={mode}
+                          onClick={() => setAutoTypeMode(mode)}
+                          className={`px-2.5 py-1 rounded-lg border capitalize text-[11px] font-medium transition ${
+                            autoTypeMode === mode
+                              ? "bg-violet-500/20 text-violet-300 border-violet-500/40"
+                              : "bg-white/5 text-slate-400 border-white/10 hover:text-white"
+                          }`}
+                        >
+                          {mode}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] text-slate-400 leading-relaxed pt-1 border-t border-white/10">
+                    When ON, pressing <kbd className="px-1 py-0.5 rounded bg-white/10 text-slate-200">Ctrl+V</kbd> inside the editor types your clipboard code character-by-character (or word-by-word) and syncs it live to the room.
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
           {/* Format */}
           <button
             onClick={handleFormatCode}
@@ -379,6 +775,74 @@ function Editor({
           </div>
         </div>
       </div>
+
+      {/* Live Auto-Type Progress Bar */}
+      <AnimatePresence>
+        {autoTypeStatus.active && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            className="relative z-20 border-b border-emerald-500/25 bg-emerald-950/50 px-4 py-1.5 text-xs overflow-hidden"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-emerald-200">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    autoTypeStatus.paused ? "bg-amber-400" : "bg-emerald-400 animate-pulse"
+                  }`}
+                />
+                <span className="font-medium">
+                  {autoTypeStatus.paused ? "Auto-type paused" : "Auto-typing..."}
+                </span>
+                <span className="font-mono text-[11px] text-emerald-300/80">
+                  {autoTypeStatus.typedChars} / {autoTypeStatus.totalChars} chars (
+                  {autoTypeStatus.totalChars > 0
+                    ? Math.round((autoTypeStatus.typedChars / autoTypeStatus.totalChars) * 100)
+                    : 0}
+                  %) · {autoTypeDelayMs}ms
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={handleTogglePauseAutoType}
+                  className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-white/20 transition"
+                >
+                  {autoTypeStatus.paused ? <Play size={11} /> : <Pause size={11} />}
+                  {autoTypeStatus.paused ? "Resume" : "Pause"}
+                </button>
+                <button
+                  onClick={handleFinishAutoTypeNow}
+                  className="flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/30 transition"
+                >
+                  <FastForward size={11} />
+                  Finish Now
+                </button>
+                <button
+                  onClick={() => stopAutoType()}
+                  className="flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/20 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/30 transition"
+                >
+                  <Square size={10} />
+                  Stop
+                </button>
+              </div>
+            </div>
+            <div className="mt-1.5 h-1 w-full rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-100"
+                style={{
+                  width: `${
+                    autoTypeStatus.totalChars > 0
+                      ? (autoTypeStatus.typedChars / autoTypeStatus.totalChars) * 100
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Monaco Code Editor Workspace */}
       <div className="flex flex-1 flex-col bg-[#0b1220] relative min-h-[350px] overflow-hidden z-10">
