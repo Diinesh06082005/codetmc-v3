@@ -93,6 +93,7 @@ function Editor({
   const [autoTypeMode, setAutoTypeMode] = useState(initialAutoType.mode);
   const [isAutoTypeMenuOpen, setIsAutoTypeMenuOpen] = useState(false);
   const [isEditorReady, setIsEditorReady] = useState(false);
+  const [autoTypeManualText, setAutoTypeManualText] = useState("");
   const [autoTypeStatus, setAutoTypeStatus] = useState({
     active: false,
     paused: false,
@@ -105,6 +106,8 @@ function Editor({
   const autoTypeMenuRef = useRef(null);
   const autoTypeTimerRef = useRef(null);
   const autoTypeJobRef = useRef(null);
+  const isApplyingAutoTypeRef = useRef(false);
+  const lastPasteHandledAtRef = useRef(0);
   const autoTypeEnabledRef = useRef(isAutoTypeEnabled);
   const autoTypeDelayRef = useRef(autoTypeDelayMs);
   const autoTypeModeRef = useRef(autoTypeMode);
@@ -159,6 +162,27 @@ function Editor({
     editor.revealPositionInCenterIfOutsideViewport(pos);
   };
 
+  const applyEditorValue = (nextCode) => {
+    isApplyingAutoTypeRef.current = true;
+    try {
+      const editor = editorRef.current;
+      const model = editor?.getModel?.();
+      if (model && model.getValue() !== nextCode) {
+        const fullRange = model.getFullModelRange();
+        editor.pushUndoStop();
+        model.pushEditOperations(
+          [],
+          [{ range: fullRange, text: nextCode }],
+          () => null
+        );
+        editor.pushUndoStop();
+      }
+      onChangeRef.current(nextCode);
+    } finally {
+      isApplyingAutoTypeRef.current = false;
+    }
+  };
+
   const scheduleAutoTypeTick = () => {
     clearAutoTypeTimer();
     const job = autoTypeJobRef.current;
@@ -178,7 +202,7 @@ function Editor({
 
       const nextFullCode =
         currentJob.prefix + currentJob.text.slice(0, nextIndex) + currentJob.suffix;
-      onChangeRef.current(nextFullCode);
+      applyEditorValue(nextFullCode);
 
       requestAnimationFrame(() => {
         placeCursorAtOffset(currentJob.prefix.length + nextIndex);
@@ -203,15 +227,59 @@ function Editor({
     }, delay);
   };
 
+  const startAutoTypeFromSnapshot = ({ prefix, suffix, rawText }) => {
+    const normalizedText = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (!normalizedText) return;
+
+    const hadJob = Boolean(autoTypeJobRef.current);
+    clearAutoTypeTimer();
+
+    const currentDelay = Math.max(0, Math.min(Number(autoTypeDelayRef.current) || 0, 2000));
+    if (currentDelay === 0) {
+      applyEditorValue(prefix + normalizedText + suffix);
+      requestAnimationFrame(() => {
+        placeCursorAtOffset(prefix.length + normalizedText.length);
+      });
+      toast.success("Pasted instantaneously (0ms delay)");
+      return;
+    }
+
+    autoTypeJobRef.current = {
+      prefix,
+      suffix,
+      text: normalizedText,
+      index: 0,
+      paused: false,
+    };
+
+    // Immediately show buffer without the pasted block so typing visibly starts from 0 chars
+    applyEditorValue(prefix + suffix);
+    requestAnimationFrame(() => {
+      placeCursorAtOffset(prefix.length);
+    });
+
+    setAutoTypeStatus({
+      active: true,
+      paused: false,
+      typedChars: 0,
+      totalChars: normalizedText.length,
+    });
+
+    if (hadJob) {
+      toast("Restarted auto-typing new pasted code");
+    } else {
+      toast.success(
+        `Auto-typing ${normalizedText.length} chars (${currentDelay}ms/${autoTypeModeRef.current === "word" ? "word" : "char"})`
+      );
+    }
+
+    scheduleAutoTypeTick();
+  };
+
   const startAutoType = (rawText) => {
     const editor = editorRef.current;
     const model = editor?.getModel?.();
     if (!editor || !model) return;
-
-    const normalizedText = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-    if (!normalizedText) return;
-
-    clearAutoTypeTimer();
 
     const fullValue = model.getValue();
     const selection = editor.getSelection();
@@ -230,38 +298,7 @@ function Editor({
 
     const prefix = fullValue.slice(0, startOffset);
     const suffix = fullValue.slice(endOffset);
-
-    // If delay is 0, insert immediately
-    if ((Number(autoTypeDelayRef.current) || 0) === 0) {
-      onChangeRef.current(prefix + normalizedText + suffix);
-      requestAnimationFrame(() => {
-        placeCursorAtOffset(prefix.length + normalizedText.length);
-      });
-      toast.success("Pasted instantaneously (0ms delay)");
-      return;
-    }
-
-    autoTypeJobRef.current = {
-      prefix,
-      suffix,
-      text: normalizedText,
-      index: 0,
-      paused: false,
-    };
-
-    // If replacing a selection, clear selection immediately before typing starts
-    if (endOffset > startOffset) {
-      onChangeRef.current(prefix + suffix);
-    }
-
-    setAutoTypeStatus({
-      active: true,
-      paused: false,
-      typedChars: 0,
-      totalChars: normalizedText.length,
-    });
-
-    scheduleAutoTypeTick();
+    startAutoTypeFromSnapshot({ prefix, suffix, rawText });
   };
 
   const handleTogglePauseAutoType = () => {
@@ -283,7 +320,7 @@ function Editor({
     const completed = job.prefix + job.text + job.suffix;
     const targetOffset = job.prefix.length + job.text.length;
     autoTypeJobRef.current = null;
-    onChangeRef.current(completed);
+    applyEditorValue(completed);
     setAutoTypeStatus({ active: false, paused: false, typedChars: 0, totalChars: 0 });
     requestAnimationFrame(() => placeCursorAtOffset(targetOffset));
     toast.success("Auto-typing finished!");
@@ -317,32 +354,60 @@ function Editor({
 
   useEffect(() => {
     if (!isEditorReady || !editorRef.current) return undefined;
-    const domNode = editorRef.current.getDomNode();
+    const editor = editorRef.current;
+    const domNode = editor.getDomNode();
     if (!domNode) return undefined;
 
-    const handleEditorPaste = (e) => {
+    // 1. Capture native paste events on window BEFORE Monaco's internal listeners fire
+    const handleWindowPaste = (e) => {
       if (!autoTypeEnabledRef.current) return;
+      const isInsideEditor = editor.hasTextFocus() || domNode.contains(e.target);
+      if (!isInsideEditor) return;
+
       const pastedText = e.clipboardData?.getData("text/plain") || "";
       if (!pastedText) return;
 
-      // Prevent Monaco's instant paste and stream the pasted code using the configured delay
       e.preventDefault();
       e.stopPropagation();
-
-      if (autoTypeJobRef.current) {
-        toast("Restarted auto-typing new pasted code");
-      } else {
-        toast.success(
-          `Auto-typing ${pastedText.length} chars (${autoTypeDelayRef.current}ms/${autoTypeModeRef.current === "word" ? "word" : "char"})`
-        );
+      if (typeof e.stopImmediatePropagation === "function") {
+        e.stopImmediatePropagation();
       }
 
+      lastPasteHandledAtRef.current = Date.now();
       startAutoType(pastedText);
     };
 
-    domNode.addEventListener("paste", handleEditorPaste, true);
+    window.addEventListener("paste", handleWindowPaste, true);
+
+    // 2. Fallback for pastes that bypass DOM paste events (e.g. Monaco context-menu Paste)
+    const pasteDisposable = editor.onDidPaste((e) => {
+      if (!autoTypeEnabledRef.current || isApplyingAutoTypeRef.current) return;
+      if (Date.now() - lastPasteHandledAtRef.current < 150) return;
+
+      const model = editor.getModel();
+      if (!model || !e?.range) return;
+
+      const pastedText = model.getValueInRange(e.range);
+      if (!pastedText || pastedText.length <= 1) return;
+
+      const startOffset = model.getOffsetAt({
+        lineNumber: e.range.startLineNumber,
+        column: e.range.startColumn,
+      });
+      const endOffset = model.getOffsetAt({
+        lineNumber: e.range.endLineNumber,
+        column: e.range.endColumn,
+      });
+      const fullValue = model.getValue();
+      const prefix = fullValue.slice(0, startOffset);
+      const suffix = fullValue.slice(endOffset);
+
+      startAutoTypeFromSnapshot({ prefix, suffix, rawText: pastedText });
+    });
+
     return () => {
-      domNode.removeEventListener("paste", handleEditorPaste, true);
+      window.removeEventListener("paste", handleWindowPaste, true);
+      pasteDisposable?.dispose?.();
     };
   }, [isEditorReady]);
 
@@ -656,8 +721,36 @@ function Editor({
                     </div>
                   </div>
 
+                  <div className="space-y-1.5 pt-2 border-t border-white/10">
+                    <span className="text-slate-300 text-[11px] font-medium">Or paste &amp; type here:</span>
+                    <textarea
+                      value={autoTypeManualText}
+                      onChange={(e) => setAutoTypeManualText(e.target.value)}
+                      placeholder="Paste code here..."
+                      rows={3}
+                      className="w-full resize-none rounded-lg border border-white/10 bg-black/60 p-2 font-mono text-[11px] text-white outline-none focus:border-[#007AFF]"
+                      spellCheck="false"
+                    />
+                    <button
+                      onClick={() => {
+                        if (!autoTypeManualText.trim()) {
+                          toast.error("Paste some code first");
+                          return;
+                        }
+                        if (!isAutoTypeEnabled) setIsAutoTypeEnabled(true);
+                        const textToType = autoTypeManualText;
+                        setAutoTypeManualText("");
+                        setIsAutoTypeMenuOpen(false);
+                        startAutoType(textToType);
+                      }}
+                      className="w-full rounded-lg bg-[#007AFF] hover:bg-[#0062CC] py-1.5 text-[11px] font-semibold text-white transition"
+                    >
+                      Start Auto-Typing
+                    </button>
+                  </div>
+
                   <p className="text-[10px] text-slate-400 leading-relaxed pt-1 border-t border-white/10">
-                    When ON, pressing <kbd className="px-1 py-0.5 rounded bg-white/10 text-slate-200">Ctrl+V</kbd> inside the editor types your clipboard code character-by-character (or word-by-word) and syncs it live to the room.
+                    When ON, pressing <kbd className="px-1 py-0.5 rounded bg-white/10 text-slate-200">Ctrl+V</kbd> (or right-click Paste) inside the editor types your code using the delay above and syncs live to the room.
                   </p>
                 </motion.div>
               )}
