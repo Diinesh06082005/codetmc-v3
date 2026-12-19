@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "crypto";
+import { OAuthGrant } from "../models/OAuthGrant.js";
 import { User } from "../models/User.js";
 import {
   extractBearerToken,
@@ -81,6 +82,19 @@ export const requireMcpAuth = async (req, res, next) => {
       try {
         const decoded = verifyToken(token);
         if (decoded.typ !== "mcp_refresh") {
+          if (decoded.grantId) {
+            const grant = await OAuthGrant.findOne({
+              grantId: decoded.grantId,
+              revokedAt: null,
+            }).lean();
+            if (!grant) {
+              throw new Error("OAuth grant revoked");
+            }
+            OAuthGrant.updateOne(
+              { grantId: decoded.grantId },
+              { $set: { lastUsedAt: new Date() } }
+            ).catch(() => {});
+          }
           const user = await User.findById(decoded.userId);
           if (user) {
             req.mcpContext = {

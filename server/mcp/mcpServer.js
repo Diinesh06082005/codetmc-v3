@@ -19,6 +19,10 @@ import {
   sanitizeRoomId,
 } from "../utils/sanitize.js";
 import { resolveActorUser } from "./auth.js";
+import { registerExtendedRoomTools } from "./tools/extendedRoomTools.js";
+import { registerTeamAndAdminTools } from "./tools/teamAndAdminTools.js";
+import { registerAssetAndGithubTools } from "./tools/assetAndGithubTools.js";
+import { logMcpAction } from "./utils.js";
 
 const toJsonContent = (data) => ({
   content: [
@@ -841,12 +845,23 @@ export const createCodeCollabMcpServer = ({
         members: [actor._id],
       });
 
+      await logMcpAction({
+        mcpContext,
+        toolName: "create_team",
+        summary: `Created team '${team.name}'`,
+      });
+
       return toJsonContent({
         message: `Team '${team.name}' created successfully.`,
         team,
       });
     }
   );
+
+  // Register extended MCP tool suites (rooms, testing, ATP streaming, teams/invites, admin analytics, assets, GitHub)
+  registerExtendedRoomTools(server, { io, mcpContext });
+  registerTeamAndAdminTools(server, { mcpContext });
+  registerAssetAndGithubTools(server, { io, mcpContext });
 
   // ---------------------------------------------------------------------------
   // PROMPTS
@@ -958,6 +973,115 @@ export const createCodeCollabMcpServer = ({
             content: {
               type: "text",
               text: `Explain step by step how the following code from CodeCollab room ${roomId} works, including inputs, outputs, key logic, and any potential pitfalls:\n\n\`\`\`\n${room.code || ""}\n\`\`\``,
+            },
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerPrompt(
+    "debug_room_code",
+    {
+      title: "Debug Room Code",
+      description: "Loads the code from a CodeCollab room plus an optional error log for structured debugging.",
+      argsSchema: {
+        roomId: z.string().describe("Room ID to debug."),
+        errorLog: z.string().optional().describe("Optional error output or symptom description."),
+      },
+    },
+    async ({ roomId: rawRoomId, errorLog }) => {
+      const roomId = sanitizeRoomId(rawRoomId);
+      const room = roomId ? await Room.findOne({ roomId }).lean() : null;
+
+      if (!room) {
+        return {
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: `Room '${rawRoomId}' was not found in CodeCollab.`,
+              },
+            },
+          ],
+        };
+      }
+
+      if (!canAccessRoom(room, mcpContext)) {
+        return {
+          messages: [
+            {
+              role: "user",
+              content: { type: "text", text: `Not authorized to access room '${roomId}'.` },
+            },
+          ],
+        };
+      }
+
+      const errorSection = errorLog
+        ? `\n\nError / symptom reported:\n\`\`\`\n${errorLog}\n\`\`\``
+        : "";
+
+      return {
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: `Debug the code from CodeCollab room ${roomId} (history snapshots: ${(room.history || []).length}).${errorSection}\n\nCode:\n\`\`\`\n${room.code || ""}\n\`\`\`\n\nIdentify the root cause, verify fixes with run_room_code/execute_code if helpful, and offer to save the fixed code via update_room_code.`,
+            },
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerPrompt(
+    "optimize_room_code",
+    {
+      title: "Optimize Room Code",
+      description: "Loads the code from a CodeCollab room and prepares a performance/refactoring prompt.",
+      argsSchema: {
+        roomId: z.string().describe("Room ID to optimize."),
+        goal: z.string().optional().describe("Optional target (e.g. time complexity, memory, readability)."),
+      },
+    },
+    async ({ roomId: rawRoomId, goal }) => {
+      const roomId = sanitizeRoomId(rawRoomId);
+      const room = roomId ? await Room.findOne({ roomId }).lean() : null;
+
+      if (!room) {
+        return {
+          messages: [
+            {
+              role: "user",
+              content: { type: "text", text: `Room '${rawRoomId}' was not found in CodeCollab.` },
+            },
+          ],
+        };
+      }
+
+      if (!canAccessRoom(room, mcpContext)) {
+        return {
+          messages: [
+            {
+              role: "user",
+              content: { type: "text", text: `Not authorized to access room '${roomId}'.` },
+            },
+          ],
+        };
+      }
+
+      const goalText = goal ? `Target goal: ${goal}.` : "Focus on time/space complexity, clarity, and maintainability.";
+
+      return {
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: `Refactor and optimize the following code from CodeCollab room ${roomId}. ${goalText}\n\n\`\`\`\n${room.code || ""}\n\`\`\`\n\nShow what improved and offer to push the optimized version back using update_room_code (or stream_room_code) with saveHistory: true.`,
             },
           },
         ],

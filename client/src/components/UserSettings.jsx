@@ -1,13 +1,46 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
-import { User, Shield, Layers, Palette, Key, CheckCircle, ArrowUpRight } from "lucide-react";
+import { User, Shield, Layers, Palette, Key, CheckCircle, ArrowUpRight, PlugZap, Trash2 } from "lucide-react";
 import toast from "react-hot-toast";
 import { useTheme } from "../context/ThemeContext.jsx";
+import { api } from "../utils/api.js";
 import { formatDate } from "../utils/formatters.js";
 
 function UserSettings({ user, onRequestUpgrade }) {
   const { theme, setTheme, THEMES } = useTheme();
   const [isRequesting, setIsRequesting] = useState(false);
+  const [connections, setConnections] = useState([]);
+  const [loadingConnections, setLoadingConnections] = useState(true);
+
+  useEffect(() => {
+    let mounted = true;
+    api
+      .getOAuthConnections()
+      .then((res) => {
+        if (mounted && res?.success) {
+          setConnections(res.connections || []);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) setLoadingConnections(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleRevoke = async (grantId, clientName) => {
+    try {
+      const res = await api.revokeOAuthConnection(grantId);
+      if (res?.success) {
+        setConnections((prev) => prev.filter((c) => c.grantId !== grantId));
+        toast.success(`Disconnected ${clientName}`);
+      }
+    } catch (error) {
+      toast.error(error.message || "Failed to disconnect AI app");
+    }
+  };
 
   const handleUpgradeClick = async () => {
     try {
@@ -108,6 +141,54 @@ function UserSettings({ user, onRequestUpgrade }) {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Connected AI Apps (MCP OAuth Connections) */}
+      <div className="glass-card p-6 flex flex-col gap-4 border border-white/10 lg:col-span-2">
+        <div className="flex items-center gap-3 border-b border-white/10 pb-4">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+            <PlugZap size={20} />
+          </div>
+          <div>
+            <h3 className="text-base font-bold text-white tracking-tight">Connected AI Apps (MCP)</h3>
+            <p className="text-xs text-slate-400">
+              Manage Gemini and other OAuth 2.1 MCP clients authorized for your account
+            </p>
+          </div>
+        </div>
+
+        {loadingConnections ? (
+          <p className="text-xs text-slate-400">Loading connected AI apps...</p>
+        ) : connections.length === 0 ? (
+          <p className="text-xs text-slate-400">
+            No AI apps currently connected via OAuth. Add your backend <code className="text-slate-200">/mcp</code> URL in Gemini Web Connectors to link one.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {connections.map((conn) => (
+              <div
+                key={conn.grantId}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-xs"
+              >
+                <div>
+                  <p className="font-semibold text-white">{conn.clientName}</p>
+                  <p className="text-[11px] text-slate-400">
+                    Scope: <span className="font-mono text-slate-300">{conn.scope}</span> · Connected{" "}
+                    {formatDate(conn.createdAt)}
+                    {conn.lastUsedAt ? ` · Last used ${formatDate(conn.lastUsedAt)}` : ""}
+                  </p>
+                </div>
+                <button
+                  onClick={() => handleRevoke(conn.grantId, conn.clientName)}
+                  className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/25 transition"
+                >
+                  <Trash2 size={13} />
+                  Disconnect
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

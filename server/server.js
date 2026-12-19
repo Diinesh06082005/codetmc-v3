@@ -17,6 +17,7 @@ import { teamRouter } from "./routes/teamRoutes.js";
 import broadcastRouter from "./routes/broadcastRoutes.js";
 import { mcpRouter } from "./mcp/httpTransport.js";
 import { oauthRouter } from "./mcp/oauth.js";
+import { oauthConnectionRouter } from "./routes/oauthRoutes.js";
 import {
   authorizeSocketConnection,
   registerSocketHandlers,
@@ -128,6 +129,7 @@ app.use("/api/compile", compileRouter);
 app.use("/api/teams", teamRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/broadcasts", broadcastRouter);
+app.use("/api/oauth", oauthConnectionRouter);
 app.use(oauthRouter);
 app.use("/mcp", mcpRouter);
 

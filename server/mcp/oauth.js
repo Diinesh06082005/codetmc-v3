@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { authLimiter, mcpLimiter } from "../middleware/rateLimiter.js";
 import { OAuthClient } from "../models/OAuthClient.js";
 import { OAuthCode } from "../models/OAuthCode.js";
+import { OAuthGrant } from "../models/OAuthGrant.js";
 import { User } from "../models/User.js";
 import { verifyToken } from "../utils/generateToken.js";
 
@@ -97,6 +98,7 @@ const buildAuthorizationServerMetadata = (baseUrl) => ({
   authorization_endpoint: `${baseUrl}/oauth/authorize`,
   token_endpoint: `${baseUrl}/oauth/token`,
   registration_endpoint: `${baseUrl}/oauth/register`,
+  revocation_endpoint: `${baseUrl}/oauth/revoke`,
   response_types_supported: ["code"],
   grant_types_supported: ["authorization_code", "refresh_token"],
   code_challenge_methods_supported: ["S256"],
@@ -125,12 +127,13 @@ const extractClientCredentials = (req) => {
   return { clientId, clientSecret };
 };
 
-const issueTokenPair = ({ userId, clientId, scope = "mcp" }) => {
+const issueTokenPair = ({ userId, clientId, grantId, scope = "mcp" }) => {
   const secret = getJwtSecret();
   const accessToken = jwt.sign(
     {
       userId: userId.toString(),
       clientId,
+      grantId,
       scope,
       typ: "mcp_access",
     },
@@ -142,6 +145,7 @@ const issueTokenPair = ({ userId, clientId, scope = "mcp" }) => {
     {
       userId: userId.toString(),
       clientId,
+      grantId,
       scope,
       typ: "mcp_refresh",
     },
@@ -663,10 +667,21 @@ oauthRouter.post("/oauth/token", mcpLimiter, async (req, res) => {
         });
       }
 
+      const grantId = `grant_${randomBytes(16).toString("hex")}`;
+      await OAuthGrant.create({
+        grantId,
+        userId: user._id,
+        clientId: client.clientId,
+        clientName: client.clientName || "MCP Client",
+        scope: storedCode.scope || "mcp",
+        lastUsedAt: new Date(),
+      });
+
       return res.json(
         issueTokenPair({
           userId: user._id,
           clientId: client.clientId,
+          grantId,
           scope: storedCode.scope || "mcp",
         })
       );
@@ -698,6 +713,19 @@ oauthRouter.post("/oauth/token", mcpLimiter, async (req, res) => {
         });
       }
 
+      if (decoded.grantId) {
+        const activeGrant = await OAuthGrant.findOne({
+          grantId: decoded.grantId,
+          revokedAt: null,
+        }).lean();
+        if (!activeGrant) {
+          return res.status(400).json({
+            error: "invalid_grant",
+            error_description: "This OAuth connection has been revoked.",
+          });
+        }
+      }
+
       const user = await User.findById(decoded.userId).select("_id");
       if (!user) {
         return res.status(400).json({
@@ -710,6 +738,7 @@ oauthRouter.post("/oauth/token", mcpLimiter, async (req, res) => {
         issueTokenPair({
           userId: user._id,
           clientId: client.clientId,
+          grantId: decoded.grantId || `grant_${randomBytes(16).toString("hex")}`,
           scope: decoded.scope || "mcp",
         })
       );
@@ -725,5 +754,31 @@ oauthRouter.post("/oauth/token", mcpLimiter, async (req, res) => {
       error: "server_error",
       error_description: "Token exchange failed.",
     });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5. Token Revocation Endpoint (RFC 7009)
+// ---------------------------------------------------------------------------
+
+oauthRouter.post("/oauth/revoke", mcpLimiter, async (req, res) => {
+  try {
+    const token = String(req.body?.token || "").trim();
+    if (token) {
+      try {
+        const decoded = verifyToken(token);
+        if (decoded?.grantId) {
+          await OAuthGrant.findOneAndUpdate(
+            { grantId: decoded.grantId, revokedAt: null },
+            { $set: { revokedAt: new Date() } }
+          );
+        }
+      } catch {
+        // RFC 7009 requires returning 200 OK even for invalid/already-expired tokens
+      }
+    }
+    return res.status(200).json({ revoked: true });
+  } catch {
+    return res.status(200).json({ revoked: true });
   }
 });

@@ -12,6 +12,7 @@ import ProjectProgressBar from "../components/ProjectProgressBar.jsx";
 import PullRequestModal from "../components/PullRequestModal.jsx";
 import FileExplorer from "../components/FileExplorer.jsx";
 import LiveWebPreview from "../components/LiveWebPreview.jsx";
+import RoomAssetsPanel from "../components/RoomAssetsPanel.jsx";
 import SideRays from "../components/ui/SideRays.jsx";
 import AnimatedBackground from "../components/AnimatedBackground.jsx";
 import { getLanguageFromFilename, getFileExtension } from "../constants/languages.js";
@@ -34,6 +35,7 @@ import {
   GitPullRequest,
   Send,
   FolderOpen,
+  Image as ImageIcon,
 } from "lucide-react";
 
 const MAX_MESSAGES = 100;
@@ -132,6 +134,7 @@ console.log("Server initialized.");`,
 
   // Live Web Preview modal state
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isAssetsOpen, setIsAssetsOpen] = useState(false);
 
   // Git Branching state
   const [branches, setBranches] = useState({
@@ -894,6 +897,15 @@ console.log("Server initialized.");`,
         {/* Right: Quick Action Controls */}
         <div className="flex items-center gap-2">
           <button
+            onClick={() => setIsAssetsOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-indigo-500/30 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 transition"
+            title="Room Assets & Images"
+          >
+            <ImageIcon size={14} />
+            <span className="hidden sm:inline">Assets</span>
+          </button>
+
+          <button
             onClick={handleCopyRoomId}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-white/10 bg-white/5 hover:bg-white/10 text-white transition"
           >
@@ -1117,6 +1129,14 @@ console.log("Server initialized.");`,
         pendingPRs={pendingPRs}
         onApprovePR={handleApprovePR}
         onRejectPR={handleRejectPR}
+      />
+
+      {/* Room Assets & Images Modal */}
+      <RoomAssetsPanel
+        isOpen={isAssetsOpen}
+        onClose={() => setIsAssetsOpen(false)}
+        roomId={roomId}
+        socket={socket}
       />
     </div>
   );

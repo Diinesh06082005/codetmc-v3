@@ -53,6 +53,12 @@ export const roomApi = {
     fetch(`${API_URL}/api/rooms/${roomId}`, buildRequest("GET")).then(parseResponse),
   getRecentRooms: () =>
     fetch(`${API_URL}/api/rooms/recent`, buildRequest("GET")).then(parseResponse),
+  getRoomAssets: (roomId) =>
+    fetch(`${API_URL}/api/rooms/${roomId}/assets`, buildRequest("GET")).then(parseResponse),
+  createRoomAsset: (roomId, payload) =>
+    fetch(`${API_URL}/api/rooms/${roomId}/assets`, buildRequest("POST", payload)).then(parseResponse),
+  deleteRoomAsset: (roomId, assetId) =>
+    fetch(`${API_URL}/api/rooms/${roomId}/assets/${assetId}`, buildRequest("DELETE")).then(parseResponse),
 };
 
 export const teamApi = {
@@ -105,4 +111,11 @@ export const broadcastApi = {
     fetch(`${API_URL}/api/broadcasts${roomId ? `?roomId=${roomId}` : ""}`, buildRequest("GET")).then(parseResponse),
   createBroadcast: (payload) =>
     fetch(`${API_URL}/api/broadcasts`, buildRequest("POST", payload)).then(parseResponse),
+};
+
+export const oauthApi = {
+  getConnections: () =>
+    fetch(`${API_URL}/api/oauth/connections`, buildRequest("GET")).then(parseResponse),
+  revokeConnection: (grantId) =>
+    fetch(`${API_URL}/api/oauth/connections/${grantId}`, buildRequest("DELETE")).then(parseResponse),
 };
