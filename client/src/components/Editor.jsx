@@ -16,6 +16,7 @@ import {
   Code2,
   Terminal,
   Eye,
+  EyeOff,
   FileCode,
   Keyboard,
   Pause,
@@ -29,16 +30,17 @@ const AUTO_TYPE_PRESETS = [10, 25, 40, 80, 150];
 const loadAutoTypePrefs = () => {
   try {
     const raw = localStorage.getItem(AUTO_TYPE_STORAGE_KEY);
-    if (!raw) return { enabled: false, delayMs: 40, mode: "character" };
+    if (!raw) return { enabled: false, delayMs: 40, mode: "character", showStatusBar: true };
     const parsed = JSON.parse(raw);
     const delayMs = Number(parsed?.delayMs);
     return {
       enabled: Boolean(parsed?.enabled),
       delayMs: Number.isFinite(delayMs) ? Math.min(Math.max(delayMs, 0), 2000) : 40,
       mode: parsed?.mode === "word" ? "word" : "character",
+      showStatusBar: parsed?.showStatusBar !== false,
     };
   } catch {
-    return { enabled: false, delayMs: 40, mode: "character" };
+    return { enabled: false, delayMs: 40, mode: "character", showStatusBar: true };
   }
 };
 
@@ -91,6 +93,7 @@ function Editor({
   const [isAutoTypeEnabled, setIsAutoTypeEnabled] = useState(initialAutoType.enabled);
   const [autoTypeDelayMs, setAutoTypeDelayMs] = useState(initialAutoType.delayMs);
   const [autoTypeMode, setAutoTypeMode] = useState(initialAutoType.mode);
+  const [showAutoTypeBar, setShowAutoTypeBar] = useState(initialAutoType.showStatusBar);
   const [isAutoTypeMenuOpen, setIsAutoTypeMenuOpen] = useState(false);
   const [isEditorReady, setIsEditorReady] = useState(false);
   const [autoTypeManualText, setAutoTypeManualText] = useState("");
@@ -124,12 +127,13 @@ function Editor({
           enabled: isAutoTypeEnabled,
           delayMs: autoTypeDelayMs,
           mode: autoTypeMode,
+          showStatusBar: showAutoTypeBar,
         })
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [isAutoTypeEnabled, autoTypeDelayMs, autoTypeMode]);
+  }, [isAutoTypeEnabled, autoTypeDelayMs, autoTypeMode, showAutoTypeBar]);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -631,6 +635,13 @@ function Editor({
               {isAutoTypeEnabled && (
                 <span className="font-mono text-[10px] opacity-90">{autoTypeDelayMs}ms</span>
               )}
+              {autoTypeStatus.active && !showAutoTypeBar && (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    autoTypeStatus.paused ? "bg-amber-400" : "bg-emerald-300 animate-pulse"
+                  }`}
+                />
+              )}
             </button>
 
             <AnimatePresence>
@@ -720,6 +731,46 @@ function Editor({
                       ))}
                     </div>
                   </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">Progress Bar:</span>
+                    <button
+                      onClick={() => setShowAutoTypeBar((prev) => !prev)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition ${
+                        showAutoTypeBar
+                          ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                          : "bg-white/5 text-slate-400 border-white/10 hover:text-white"
+                      }`}
+                    >
+                      {showAutoTypeBar ? "SHOWN" : "HIDDEN"}
+                    </button>
+                  </div>
+
+                  {autoTypeStatus.active && (
+                    <div className="flex items-center gap-1.5 pt-2 border-t border-white/10">
+                      <button
+                        onClick={handleTogglePauseAutoType}
+                        className="flex-1 flex items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/10 py-1 text-[11px] font-medium text-white hover:bg-white/20 transition"
+                      >
+                        {autoTypeStatus.paused ? <Play size={11} /> : <Pause size={11} />}
+                        {autoTypeStatus.paused ? "Resume" : "Pause"}
+                      </button>
+                      <button
+                        onClick={handleFinishAutoTypeNow}
+                        className="flex-1 flex items-center justify-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-500/20 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/30 transition"
+                      >
+                        <FastForward size={11} />
+                        Finish
+                      </button>
+                      <button
+                        onClick={() => stopAutoType()}
+                        className="flex-1 flex items-center justify-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/20 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/30 transition"
+                      >
+                        <Square size={10} />
+                        Stop
+                      </button>
+                    </div>
+                  )}
 
                   <div className="space-y-1.5 pt-2 border-t border-white/10">
                     <span className="text-slate-300 text-[11px] font-medium">Or paste &amp; type here:</span>
@@ -871,7 +922,7 @@ function Editor({
 
       {/* Live Auto-Type Progress Bar */}
       <AnimatePresence>
-        {autoTypeStatus.active && (
+        {autoTypeStatus.active && showAutoTypeBar && (
           <motion.div
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}
@@ -918,6 +969,14 @@ function Editor({
                 >
                   <Square size={10} />
                   Stop
+                </button>
+                <button
+                  onClick={() => setShowAutoTypeBar(false)}
+                  className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-0.5 text-[11px] font-medium text-slate-300 hover:bg-white/15 hover:text-white transition"
+                  title="Hide progress bar (re-enable in Auto-Type menu)"
+                >
+                  <EyeOff size={11} />
+                  Hide
                 </button>
               </div>
             </div>
