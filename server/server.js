@@ -15,6 +15,7 @@ import { roomRouter } from "./routes/roomRoutes.js";
 import { compileRouter } from "./routes/compileRoutes.js";
 import { teamRouter } from "./routes/teamRoutes.js";
 import broadcastRouter from "./routes/broadcastRoutes.js";
+import { mcpRouter } from "./mcp/httpTransport.js";
 import {
   authorizeSocketConnection,
   registerSocketHandlers,
@@ -55,6 +56,7 @@ app.use(
   cors({
     origin: corsOriginChecker,
     credentials: true,
+    exposedHeaders: ["Mcp-Session-Id"],
   })
 );
 app.use(
@@ -105,6 +107,7 @@ app.get("/", (req, res) => {
     success: true,
     message: "CodeTMC API Server is running.",
     health: "/api/health",
+    mcp: "/mcp/info",
     timestamp: new Date().toISOString(),
   });
 });
@@ -123,6 +126,7 @@ app.use("/api/compile", compileRouter);
 app.use("/api/teams", teamRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/broadcasts", broadcastRouter);
+app.use("/mcp", mcpRouter);
 
 app.use(notFound);
 app.use(errorHandler);
@@ -149,6 +153,7 @@ connectDB()
     httpServer.listen(PORT, () => {
       console.log(`Server listening on port ${PORT}`);
       console.log(`PeerJS server ready on endpoint: ${PEERJS_PATH}`);
+      console.log(`MCP Streamable HTTP endpoint ready at: http://localhost:${PORT}/mcp`);
     });
   })
   .catch((error) => {

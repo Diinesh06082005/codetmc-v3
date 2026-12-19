@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "concurrently \"npm run dev -w server\" \"npm run dev -w client\"",
     "build": "npm run build -w client",
-    "start": "npm run start -w server"
+    "start": "npm run start -w server",
+    "mcp:stdio": "npm run mcp:stdio -w server"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"
