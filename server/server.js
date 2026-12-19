@@ -16,6 +16,7 @@ import { compileRouter } from "./routes/compileRoutes.js";
 import { teamRouter } from "./routes/teamRoutes.js";
 import broadcastRouter from "./routes/broadcastRoutes.js";
 import { mcpRouter } from "./mcp/httpTransport.js";
+import { oauthRouter } from "./mcp/oauth.js";
 import {
   authorizeSocketConnection,
   registerSocketHandlers,
@@ -24,6 +25,7 @@ import {
 dotenv.config();
 
 const app = express();
+app.set("trust proxy", 1);
 const httpServer = createServer(app);
 const PORT = Number(process.env.PORT) || 5000;
 const PEERJS_PATH = process.env.PEERJS_PATH || "/myapp";
@@ -126,6 +128,7 @@ app.use("/api/compile", compileRouter);
 app.use("/api/teams", teamRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/broadcasts", broadcastRouter);
+app.use(oauthRouter);
 app.use("/mcp", mcpRouter);
 
 app.use(notFound);

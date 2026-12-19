@@ -5,6 +5,7 @@ import {
   extractCookieToken,
   verifyToken,
 } from "../utils/generateToken.js";
+import { getPublicBaseUrl } from "./oauth.js";
 
 const safeCompare = (a, b) => {
   if (typeof a !== "string" || typeof b !== "string") {
@@ -79,27 +80,33 @@ export const requireMcpAuth = async (req, res, next) => {
     if (token) {
       try {
         const decoded = verifyToken(token);
-        const user = await User.findById(decoded.userId);
-        if (user) {
-          req.mcpContext = {
-            authMode: "jwt",
-            user,
-            isAdmin: user.role === "admin",
-          };
-          return next();
+        if (decoded.typ !== "mcp_refresh") {
+          const user = await User.findById(decoded.userId);
+          if (user) {
+            req.mcpContext = {
+              authMode: decoded.typ === "mcp_access" ? "oauth" : "jwt",
+              user,
+              isAdmin: user.role === "admin",
+            };
+            return next();
+          }
         }
       } catch {
         // Fall through to 401 below
       }
     }
 
+    const baseUrl = getPublicBaseUrl(req);
+    res.setHeader(
+      "WWW-Authenticate",
+      `Bearer realm="codecollab-mcp", resource_metadata="${baseUrl}/.well-known/oauth-protected-resource"`
+    );
+
     return res.status(401).json({
       jsonrpc: "2.0",
       error: {
         code: -32001,
-        message: configuredApiKey
-          ? "Unauthorized MCP request. Provide a valid MCP_API_KEY or CodeCollab JWT via Authorization: Bearer <token>."
-          : "Unauthorized MCP request. Set MCP_API_KEY in server/.env or provide a valid CodeCollab JWT via Authorization: Bearer <token>.",
+        message: "Unauthorized MCP request. Authenticate via OAuth 2.1, MCP_API_KEY, or a CodeCollab JWT.",
       },
       id: null,
     });
