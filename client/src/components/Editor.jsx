@@ -155,7 +155,7 @@ function Editor({
     autoTypeJobRef.current = null;
     setAutoTypeStatus({ active: false, paused: false, typedChars: 0, totalChars: 0 });
     if (hadActive && !silent) {
-      toast("Auto-typing stopped");
+      toast("ATP stopped");
     }
   };
 
@@ -166,7 +166,7 @@ function Editor({
     const clamped = Math.max(0, Math.min(offset, model.getValueLength()));
     const pos = model.getPositionAt(clamped);
     editor.setPosition(pos);
-    editor.revealPositionIfOutsideViewport(pos);
+    editor.revealPosition(pos);
   };
 
   const replaceModelRange = (startOffset, endOffset, text) => {
@@ -202,7 +202,7 @@ function Editor({
       const nextCursorOffset = Math.max(0, Math.min(safeEnd + lengthDelta, model.getValueLength()));
       const nextPos = model.getPositionAt(nextCursorOffset);
       editor.setPosition(nextPos);
-      editor.revealPositionIfOutsideViewport(nextPos);
+      editor.revealPosition(nextPos);
 
       onChangeRef.current(model.getValue());
       return nextCursorOffset;
@@ -258,7 +258,7 @@ function Editor({
         autoTypeTimerRef.current = null;
         autoTypeJobRef.current = null;
         setAutoTypeStatus({ active: false, paused: false, typedChars: 0, totalChars: 0 });
-        toast.success("Auto-typing complete!");
+        toast.success("ATP complete!");
         return;
       }
 
@@ -315,10 +315,10 @@ function Editor({
     });
 
     if (hadJob) {
-      toast("Restarted auto-typing new pasted code");
+      toast("Restarted ATP for new pasted code");
     } else {
       toast.success(
-        `Auto-typing ${normalizedText.length} chars (${currentDelay}ms/${autoTypeModeRef.current === "word" ? "word" : "char"})`
+        `ATP: typing ${normalizedText.length} chars (${currentDelay}ms/${autoTypeModeRef.current === "word" ? "word" : "char"})`
       );
     }
 
@@ -370,7 +370,7 @@ function Editor({
       replaceModelRange(insertOffset, insertOffset, remainingText);
     }
     setAutoTypeStatus({ active: false, paused: false, typedChars: 0, totalChars: 0 });
-    toast.success("Auto-typing finished!");
+    toast.success("ATP finished!");
   };
 
   useEffect(() => {
@@ -660,7 +660,7 @@ function Editor({
             <Save size={13} /> Save
           </button>
 
-          {/* Auto-Type on Paste Toggle & Config */}
+          {/* ATP Toggle & Config */}
           <div className="relative" ref={autoTypeMenuRef}>
             <button
               onClick={() => setIsAutoTypeMenuOpen((prev) => !prev)}
@@ -669,10 +669,10 @@ function Editor({
                   ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/30"
                   : "bg-white/[0.08] border-white/10 text-slate-200 hover:bg-white/[0.14]"
               }`}
-              title="Auto-Type on Paste Settings"
+              title="ATP Settings"
             >
               <Keyboard size={13} />
-              <span>Auto-Type</span>
+              <span>ATP</span>
               {isAutoTypeEnabled && (
                 <span className="font-mono text-[10px] opacity-90">{autoTypeDelayMs}ms</span>
               )}
@@ -695,7 +695,7 @@ function Editor({
                 >
                   <div className="flex items-center justify-between border-b border-white/10 pb-2">
                     <div>
-                      <p className="font-bold text-white">Auto-Type on Paste</p>
+                      <p className="font-bold text-white">ATP</p>
                       <p className="text-[10px] text-slate-400">
                         Paste code in editor to type it live
                       </p>
@@ -707,7 +707,7 @@ function Editor({
                         if (!next && autoTypeJobRef.current) {
                           stopAutoType({ silent: true });
                         }
-                        toast.success(next ? `Auto-Type enabled (${autoTypeDelayMs}ms)` : "Auto-Type disabled");
+                        toast.success(next ? `ATP enabled (${autoTypeDelayMs}ms)` : "ATP disabled");
                       }}
                       className={`px-2.5 py-1 rounded-lg border font-bold text-[11px] transition ${
                         isAutoTypeEnabled
@@ -837,7 +837,7 @@ function Editor({
                       }}
                       className="w-full rounded-lg bg-[#007AFF] hover:bg-[#0062CC] py-1.5 text-[11px] font-semibold text-white transition"
                     >
-                      Start Auto-Typing
+                      Start ATP
                     </button>
                   </div>
 
@@ -961,7 +961,7 @@ function Editor({
         </div>
       </div>
 
-      {/* Live Auto-Type Progress Bar */}
+      {/* Live ATP Progress Bar */}
       <AnimatePresence>
         {autoTypeStatus.active && showAutoTypeBar && (
           <motion.div
@@ -978,7 +978,7 @@ function Editor({
                   }`}
                 />
                 <span className="font-medium">
-                  {autoTypeStatus.paused ? "Auto-type paused" : "Auto-typing..."}
+                  {autoTypeStatus.paused ? "ATP paused" : "ATP typing..."}
                 </span>
                 <span className="font-mono text-[11px] text-emerald-300/80">
                   {autoTypeStatus.typedChars} / {autoTypeStatus.totalChars} chars (
@@ -1014,7 +1014,7 @@ function Editor({
                 <button
                   onClick={() => setShowAutoTypeBar(false)}
                   className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-0.5 text-[11px] font-medium text-slate-300 hover:bg-white/15 hover:text-white transition"
-                  title="Hide progress bar (re-enable in Auto-Type menu)"
+                  title="Hide progress bar (re-enable in ATP menu)"
                 >
                   <EyeOff size={11} />
                   Hide
